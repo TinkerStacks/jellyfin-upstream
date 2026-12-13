@@ -21,8 +21,8 @@ concurrency:
 
 jobs:
   image:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
