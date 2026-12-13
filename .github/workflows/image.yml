@@ -1,0 +1,84 @@
+name: Image
+
+# Builds the newest stable upstream release (jellyfin/jellyfin tag vX.Y) into
+# ghcr.io/tinkerstacks/jellyfin-upstream. It runs weekly so base-image and OS package fixes are
+# picked up even when there is no new release; run it by hand to build a specific tag.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to build (default: the newest stable release)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Find the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(gh api "repos/jellyfin/jellyfin/tags?per_page=100" -q '.[].name' \
+              | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -V | tail -1)
+          fi
+          [ -n "$tag" ] || { echo "no release tag found"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Building $tag"
+
+      # The fork's tags can lag behind upstream, so the source is fetched from upstream directly.
+      - name: Check out the tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git init -q .
+          git fetch -q --depth 1 https://github.com/jellyfin/jellyfin.git "refs/tags/$TAG"
+          git checkout -q FETCH_HEAD
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/tinkerstacks/jellyfin-upstream
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ steps.tag.outputs.tag }}
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: |
+            JELLYFIN_VERSION=${{ steps.tag.outputs.version }}
+            WEB_REF=${{ steps.tag.outputs.tag }}
+          platforms: linux/amd64
+          push: true
+          pull: true
+          # Always from scratch: the point of the weekly run is to pick up fixed base images.
+          no-cache: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
